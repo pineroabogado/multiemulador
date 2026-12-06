@@ -3,6 +3,7 @@ using MultiEmulator.Spectrum.Services;
 
 namespace MultiEmulator.Spectrum.Tests;
 
+[Collection("AppPathsSerial")]
 public class SpectrumComputingCatalogTests
 {
     [Theory]
@@ -127,10 +128,7 @@ public class SpectrumComputingCatalogTests
     [Fact]
     public async Task DownloadAsync_1Line3DMaze_UsesZxdb()
     {
-        AppPaths.EnsureCreated();
-        string cached = Path.Combine(AppPaths.Downloads, "sc-29742-test.zip");
-        if (File.Exists(cached)) File.Delete(cached);
-
+        using var scope = new AppPathsTestScope();
         var cat = new CatalogService();
         var entry = SpectrumComputingUrls.CreateEntry(
             "1 Line 3D Maze", "sc-29742-test", "1Line3DMaze", scId: 29742, scSlug: "1_Line_3D_Maze");
@@ -139,6 +137,7 @@ public class SpectrumComputingCatalogTests
 
         string path = await cat.DownloadAsync(entry);
         Assert.True(File.Exists(path));
+        Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
         Assert.True(new FileInfo(path).Length > 100);
         Assert.True(
             entry.Url.EndsWith(".tzx.zip", StringComparison.OrdinalIgnoreCase)
@@ -194,13 +193,8 @@ public class SpectrumComputingCatalogTests
     [Fact]
     public async Task DownloadAsync_FlyingShark_PrefersTzxOverBioToxinTap()
     {
-        AppPaths.EnsureCreated();
+        using var scope = new AppPathsTestScope();
         string id = "sc-1813-flyingshark-test";
-        foreach (string ext in new[] { ".tap.zip", ".tzx.zip", ".zip" })
-        {
-            string stale = Path.Combine(AppPaths.Downloads, id + ext);
-            if (File.Exists(stale)) File.Delete(stale);
-        }
 
         var cat = new CatalogService();
         // Simula metadatos viejos que apuntan al TAP BioToxin.
@@ -211,6 +205,7 @@ public class SpectrumComputingCatalogTests
 
         string path = await cat.DownloadAsync(entry);
         Assert.True(File.Exists(path));
+        Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
         Assert.True(new FileInfo(path).Length > 1000);
         Assert.EndsWith(".tzx.zip", entry.Url, StringComparison.OrdinalIgnoreCase);
         Assert.EndsWith(".tzx.zip", path, StringComparison.OrdinalIgnoreCase);
@@ -222,17 +217,12 @@ public class SpectrumComputingCatalogTests
     [Fact]
     public async Task DownloadAsync_Arkanoid_SavesZip()
     {
-        AppPaths.EnsureCreated();
-        foreach (string ext in new[] { ".zip", ".tzx.zip", ".tap.zip", ".z80", ".z80.zip" })
-        {
-            string stale = Path.Combine(AppPaths.Downloads, "arkanoid-test" + ext);
-            if (File.Exists(stale)) File.Delete(stale);
-        }
-
+        using var scope = new AppPathsTestScope();
         var cat = new CatalogService();
         var entry = SpectrumComputingUrls.CreateEntry("Arkanoid", "arkanoid-test", "Arkanoid");
         string path = await cat.DownloadAsync(entry);
         Assert.True(File.Exists(path));
+        Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
         // SC a veces sirve un zip mínimo/placeholder (~1 KiB); la cascada puede
         // devolver TOSEC/Library con tamaño real. Aceptar cualquier .zip no vacío.
         Assert.True(new FileInfo(path).Length > 100, $"descarga demasiado pequeña: {path}");
@@ -242,14 +232,12 @@ public class SpectrumComputingCatalogTests
     [Fact]
     public async Task DownloadAsync_NumericTzx_Uses123Folder()
     {
-        AppPaths.EnsureCreated();
-        string cached = Path.Combine(AppPaths.Downloads, "07zglossie-test.zip");
-        if (File.Exists(cached)) File.Delete(cached);
-
+        using var scope = new AppPathsTestScope();
         var cat = new CatalogService();
         var entry = SpectrumComputingUrls.CreateEntry("07 Zglos Sie", "07zglossie-test", "07ZglosSie");
         string path = await cat.DownloadAsync(entry);
         Assert.True(File.Exists(path));
+        Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
         Assert.True(new FileInfo(path).Length > 1000);
         Assert.Contains("/123/07ZglosSie.", entry.Url, StringComparison.OrdinalIgnoreCase);
         Assert.True(
@@ -260,13 +248,8 @@ public class SpectrumComputingCatalogTests
     [Fact]
     public async Task DownloadAsync_FlyingShark_ForcedTap_DownloadsTap()
     {
-        AppPaths.EnsureCreated();
+        using var scope = new AppPathsTestScope();
         string id = "sc-1813-flyingshark-tap-fmt";
-        foreach (string ext in new[] { ".tap.zip", ".tzx.zip", ".zip" })
-        {
-            string stale = Path.Combine(AppPaths.Downloads, id + ext);
-            if (File.Exists(stale)) File.Delete(stale);
-        }
 
         var cat = new CatalogService();
         var entry = SpectrumComputingUrls.CreateEntry(
@@ -276,6 +259,7 @@ public class SpectrumComputingCatalogTests
 
         string path = await cat.DownloadAsync(entry, RomDownloadSource.SpectrumComputing, RomMediaFormat.Tap);
         Assert.True(File.Exists(path));
+        Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
         Assert.EndsWith(".tap.zip", path, StringComparison.OrdinalIgnoreCase);
         Assert.EndsWith(".tap.zip", entry.Url, StringComparison.OrdinalIgnoreCase);
         Assert.True(MediaLoader.TapPathRequiresInterpreter(path));

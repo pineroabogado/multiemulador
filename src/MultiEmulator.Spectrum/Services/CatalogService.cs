@@ -62,6 +62,15 @@ public sealed class CatalogIndex
 
 public sealed class CatalogService
 {
+    /// <summary>Timeout global del HttpClient (cascada completa).</summary>
+    private static readonly TimeSpan HttpClientTimeout = TimeSpan.FromSeconds(90);
+
+    /// <summary>Timeout por URL de descarga; si SC no responde, pasar al siguiente candidato/fuente.</summary>
+    private static readonly TimeSpan PerUrlDownloadTimeout = TimeSpan.FromSeconds(18);
+
+    /// <summary>Timeout al resolver paths vía API SC/ZXInfo.</summary>
+    private static readonly TimeSpan ResolveApiTimeout = TimeSpan.FromSeconds(12);
+
     private readonly HttpClient _http;
     private readonly SpectrumComputingApi _scApi;
     private CatalogIndex _index = new();
@@ -87,7 +96,7 @@ public sealed class CatalogService
 
     private static HttpClient CreateDefaultHttp()
     {
-        var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        var http = new HttpClient { Timeout = HttpClientTimeout };
         http.DefaultRequestHeaders.UserAgent.Clear();
         http.DefaultRequestHeaders.UserAgent.ParseAdd("MULTIEMULADOR/1.0 (ZX Spectrum; +https://spectrumcomputing.co.uk)");
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
@@ -491,24 +500,26 @@ public sealed class CatalogService
         AppPaths.EnsureCreated();
         CatalogGameMetadataStore.ApplyToEntry(entry);
 
-        string id = string.IsNullOrWhiteSpace(entry.Id)
-            ? SpectrumComputingUrls.ToFileStem(entry.Title).ToLowerInvariant()
+        string juegosDir = AppPaths.GetOrCreateJuegosDirectory();
+        string fileStem = ResolveDownloadFileStem(entry);
+        string legacyId = string.IsNullOrWhiteSpace(entry.Id)
+            ? fileStem.ToLowerInvariant()
             : entry.Id;
         foreach (char c in Path.GetInvalidFileNameChars())
-            id = id.Replace(c, '-');
+            legacyId = legacyId.Replace(c, '-');
 
-        string? cached = FindExistingDownload(id, format);
+        string? cached = FindExistingDownload(entry, fileStem, legacyId, format, juegosDir);
         if (cached is not null)
         {
             if (string.IsNullOrEmpty(entry.Sha256))
             {
-                progress?.Report((100, "Caché lista"));
+                progress?.Report((100, "JUEGOS listo"));
                 return cached;
             }
             var existing = await File.ReadAllBytesAsync(cached, ct);
             if (Convert.ToHexString(SHA256.HashData(existing)).Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase))
             {
-                progress?.Report((100, "Caché lista"));
+                progress?.Report((100, "JUEGOS listo"));
                 return cached;
             }
         }
@@ -528,6 +539,7 @@ public sealed class CatalogService
         async Task<string?> TryCandidatesAsync(IReadOnlyList<string> urls)
         {
             string phaseLabel = DownloadPhaseLabel(activeSource);
+            int consecutiveTimeouts = 0;
             for (int ui = 0; ui < urls.Count; ui++)
             {
                 string url = urls[ui];
@@ -537,16 +549,24 @@ public sealed class CatalogService
                 try
                 {
                     progress?.Report((null, phaseLabel));
-                    using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+                    using var urlCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    urlCts.CancelAfter(PerUrlDownloadTimeout);
+
+                    using var response = await _http
+                        .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, urlCts.Token)
+                        .ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode)
                     {
                         lastError = new HttpRequestException(
                             $"HTTP {(int)response.StatusCode} para {url}");
+                        consecutiveTimeouts = 0;
                         continue;
                     }
 
-                    var bytes = await ReadContentWithProgressAsync(response, progress, phaseLabel, ct)
+                    var bytes = await ReadContentWithProgressAsync(
+                            response, progress, phaseLabel, urlCts.Token)
                         .ConfigureAwait(false);
+                    consecutiveTimeouts = 0;
                     if (bytes.Length == 0)
                     {
                         lastError = new InvalidDataException($"Descarga vacía: {url}");
@@ -581,8 +601,8 @@ public sealed class CatalogService
 
                         if (pendingTzx)
                         {
-                            progress?.Report((100, "Extrayendo…"));
-                            string destTap = Path.Combine(AppPaths.Downloads, id + ExtensionForUrl(url));
+                            progress?.Report((100, "Guardando en JUEGOS…"));
+                            string destTap = Path.Combine(juegosDir, fileStem + ExtensionForUrl(url));
                             await File.WriteAllBytesAsync(destTap, bytes, ct);
                             deferredTapPath = destTap;
                             deferredTapUrl = url;
@@ -593,17 +613,31 @@ public sealed class CatalogService
                     entry.Url = url;
                     entry.Format = GuessFormatFromUrl(url);
 
-                    progress?.Report((100, "Extrayendo…"));
-                    string dest = Path.Combine(AppPaths.Downloads, id + ExtensionForUrl(url));
+                    progress?.Report((100, "Guardando en JUEGOS…"));
+                    string dest = Path.Combine(juegosDir, fileStem + ExtensionForUrl(url));
                     await File.WriteAllBytesAsync(dest, bytes, ct);
                     return dest;
                 }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    consecutiveTimeouts++;
+                    lastError = new TimeoutException(
+                        $"Timeout {PerUrlDownloadTimeout.TotalSeconds:0}s en {url}");
+                    progress?.Report((null, $"{phaseLabel} sin respuesta → siguiente"));
+                    // SC suele colgar todas las URLs: con 1 timeout salta de origen.
+                    // Otras fuentes toleran 2 fallos puntuales antes de abandonar.
+                    int maxTimeouts = activeSource == RomDownloadSource.SpectrumComputing ? 1 : 2;
+                    if (consecutiveTimeouts >= maxTimeouts)
+                        break;
+                }
                 catch (HttpRequestException ex)
                 {
+                    consecutiveTimeouts = 0;
                     lastError = ex;
                 }
                 catch (InvalidDataException ex)
                 {
+                    consecutiveTimeouts = 0;
                     lastError = ex;
                 }
             }
@@ -623,7 +657,10 @@ public sealed class CatalogService
                     progress?.Report((null, "Resolviendo SC…"));
                     try
                     {
-                        var apiUrls = await _scApi.ResolveDownloadUrlsAsync(entry, format, ct)
+                        using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        resolveCts.CancelAfter(ResolveApiTimeout);
+                        var apiUrls = await _scApi
+                            .ResolveDownloadUrlsAsync(entry, format, resolveCts.Token)
                             .ConfigureAwait(false);
                         for (int i = apiUrls.Count - 1; i >= 0; i--)
                         {
@@ -633,9 +670,14 @@ public sealed class CatalogService
                             candidates.Insert(0, u);
                         }
                     }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
                     catch (Exception ex)
                     {
                         lastError = ex;
+                        progress?.Report((null, "SC API lenta → plantillas"));
                     }
 
                     foreach (string u in ResolveSpectrumComputingCandidates(entry, format))
@@ -815,16 +857,73 @@ public sealed class CatalogService
         return kind is "z80" or "sna";
     }
 
-    private static string? FindExistingDownload(string id, RomMediaFormat format = RomMediaFormat.Auto)
+    /// <summary>
+    /// Nombre de fichero amigable en <c>JUEGOS</c> (ScFile / título), emparejable
+    /// por <see cref="LocalJuegosMatcher"/> en la siguiente ejecución.
+    /// </summary>
+    internal static string ResolveDownloadFileStem(CatalogEntry entry)
     {
+        string stem;
+        try
+        {
+            stem = SpectrumComputingMedia.ResolveStem(entry);
+        }
+        catch
+        {
+            stem = string.IsNullOrWhiteSpace(entry.Title) ? "game" : entry.Title.Trim();
+        }
+
+        foreach (char c in Path.GetInvalidFileNameChars())
+            stem = stem.Replace(c, '-');
+        stem = stem.Trim().Trim('.');
+        return string.IsNullOrWhiteSpace(stem) ? "game" : stem;
+    }
+
+    private static string? FindExistingDownload(
+        CatalogEntry entry,
+        string fileStem,
+        string legacyId,
+        RomMediaFormat format,
+        string juegosDir)
+    {
+        // 1) Biblioteca JUEGOS por título/stem (preferida).
+        try
+        {
+            string? matched = LocalJuegosMatcher.TryFindLocalPath(entry, juegosDir, format);
+            if (matched is not null && File.Exists(matched) && new FileInfo(matched).Length > 0)
+                return matched;
+        }
+        catch
+        {
+            // Seguir con lookup por nombre exacto.
+        }
+
         foreach (string ext in RomMediaFormatInfo.CacheExtensions(format))
         {
-            string path = Path.Combine(AppPaths.Downloads, id + ext);
-            if (File.Exists(path) && new FileInfo(path).Length > 0)
-                return path;
+            foreach (string path in EnumerateDownloadLookupPaths(juegosDir, fileStem, legacyId, ext))
+            {
+                if (File.Exists(path) && new FileInfo(path).Length > 0)
+                    return path;
+            }
         }
 
         return null;
+    }
+
+    private static IEnumerable<string> EnumerateDownloadLookupPaths(
+        string juegosDir,
+        string fileStem,
+        string legacyId,
+        string ext)
+    {
+        yield return Path.Combine(juegosDir, fileStem + ext);
+        if (!string.Equals(fileStem, legacyId, StringComparison.OrdinalIgnoreCase))
+            yield return Path.Combine(juegosDir, legacyId + ext);
+
+        // Legado: caché LocalAppData (antes de persistir en JUEGOS).
+        yield return Path.Combine(AppPaths.Downloads, fileStem + ext);
+        if (!string.Equals(fileStem, legacyId, StringComparison.OrdinalIgnoreCase))
+            yield return Path.Combine(AppPaths.Downloads, legacyId + ext);
     }
 
     private static string ExtensionForUrl(string url)

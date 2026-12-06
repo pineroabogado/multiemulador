@@ -24,6 +24,9 @@ public sealed class EmulatorHost : IDisposable
     private readonly XboxInputService _xbox = new();
     private readonly object _sync = new();
     private CancellationTokenSource? _cts;
+    /// <summary>Cancela una descarga de catálogo en curso (Reset / Abrir otra ROM).</summary>
+    private CancellationTokenSource? _catalogDownloadCts;
+    private int _catalogDownloadGeneration;
     private Task? _loop;
     private WaveOutEvent? _waveOut;
     private BufferedWaveProvider? _audio;
@@ -145,8 +148,17 @@ public sealed class EmulatorHost : IDisposable
         RomMediaFormat format = RomMediaFormat.Auto,
         IEnumerable<string>? extraCandidates = null,
         CatalogEntry? catalogEntry = null,
-        LoadSolutionHint? solutionHint = null)
+        LoadSolutionHint? solutionHint = null,
+        bool cancelPendingDownload = true)
     {
+        // Abrir otra ROM cancela la descarga en curso; la carga post-descarga del
+        // propio catálogo pasa cancelPendingDownload: false.
+        if (cancelPendingDownload)
+        {
+            CancelCatalogDownload();
+            HidePlayProgress();
+        }
+
         // Si el play de catálogo ya muestra barra, no la ocultamos al terminar Abrir.
         bool ownedProgress = !IsProgressVisible;
         if (ownedProgress)
@@ -236,6 +248,13 @@ public sealed class EmulatorHost : IDisposable
         RomDownloadSource source = RomDownloadSource.SpectrumComputing,
         RomMediaFormat format = RomMediaFormat.Auto)
     {
+        // Una nueva carga cancela la descarga anterior.
+        CancelCatalogDownload();
+        int opGeneration = _catalogDownloadGeneration;
+        var downloadCts = new CancellationTokenSource();
+        _catalogDownloadCts = downloadCts;
+        var ct = downloadCts.Token;
+
         // Capturar SyncContext (UI) antes de awaits para que Progress marshalee bien.
         var playProgress = new Progress<(double? percent, string phase)>(p =>
             ReportPlayProgress(p.percent, p.phase));
@@ -252,6 +271,8 @@ public sealed class EmulatorHost : IDisposable
             {
                 source = RomDownloadSource.ArchiveOrgTosec;
             }
+
+            ct.ThrowIfCancellationRequested();
 
             // 1) Preferir copia(s) local(es) en JUEGOS (sin red) con health + retry.
             ReportPlayProgress(null, "Buscando en JUEGOS…");
@@ -275,7 +296,9 @@ public sealed class EmulatorHost : IDisposable
                     ReportPlayProgress(100, "JUEGOS listo");
                     Status = $"Abriendo desde JUEGOS: {Path.GetFileName(primary)}…";
                     ReportPlayProgress(null, "Abriendo…");
-                    OpenFile(primary, resetMachine, recordRecent: true, format, extras, entry, solutionHint);
+                    OpenFile(
+                        primary, resetMachine, recordRecent: true, format, extras, entry, solutionHint,
+                        cancelPendingDownload: false);
                     CurrentMediaName = entry.Title;
                     PersistSuccessfulStrategy(entry, knownMedia);
                     Status = $"Abierto desde JUEGOS: {Path.GetFileName(primary)}"
@@ -288,18 +311,23 @@ public sealed class EmulatorHost : IDisposable
                 }
             }
 
+            ct.ThrowIfCancellationRequested();
+
             string sourceName = RomDownloadSourceInfo.DisplayName(source);
             string formatName = RomMediaFormatInfo.DisplayName(format);
             Status = $"Descargando {entry.Title} (preferida: {sourceName} · {formatName}, cascada)…";
             try
             {
-                string path = await _catalog.DownloadAsync(entry, source, format, playProgress)
+                string path = await _catalog.DownloadAsync(entry, source, format, playProgress, ct)
                     .ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
                 var extras = localCandidates
                     .Where(p => !string.Equals(p, path, StringComparison.OrdinalIgnoreCase))
                     .ToList();
                 ReportPlayProgress(null, "Abriendo…");
-                OpenFile(path, resetMachine, recordRecent: false, format, extras, entry, solutionHint);
+                OpenFile(
+                    path, resetMachine, recordRecent: false, format, extras, entry, solutionHint,
+                    cancelPendingDownload: false);
                 CurrentMediaName = entry.Title;
 
                 PersistSuccessfulStrategy(entry, knownMedia);
@@ -308,8 +336,15 @@ public sealed class EmulatorHost : IDisposable
                 catch { /* recientes: no tumbar la carga */ }
 
                 string from = ResolveDownloadedFromLabel(entry, source);
-                Status = $"Descargado desde {from}: {entry.Title}"
+                string savedAs = Path.GetFileName(path);
+                Status = $"Descargado a JUEGOS ({from}): {savedAs}"
                          + (LastSuccessfulLoadStrategy is { } s ? $" · {s}" : "");
+            }
+            catch (OperationCanceledException)
+            {
+                if (opGeneration == _catalogDownloadGeneration)
+                    Status = "Descarga cancelada";
+                return;
             }
             catch (Exception ex)
             {
@@ -317,10 +352,32 @@ public sealed class EmulatorHost : IDisposable
                 throw;
             }
         }
+        catch (OperationCanceledException)
+        {
+            if (opGeneration == _catalogDownloadGeneration)
+                Status = "Descarga cancelada";
+        }
         finally
         {
-            HidePlayProgress();
+            if (ReferenceEquals(_catalogDownloadCts, downloadCts))
+                _catalogDownloadCts = null;
+            downloadCts.Dispose();
+            if (opGeneration == _catalogDownloadGeneration)
+                HidePlayProgress();
         }
+    }
+
+    /// <summary>Aborta la descarga de catálogo en curso (si la hay).</summary>
+    public void CancelCatalogDownload()
+    {
+        _catalogDownloadGeneration++;
+        var cts = _catalogDownloadCts;
+        if (cts is null)
+            return;
+
+        _catalogDownloadCts = null;
+        try { cts.Cancel(); }
+        catch { /* ya disposed */ }
     }
 
     private void PersistSuccessfulStrategy(CatalogEntry entry, CatalogGameMediaUrls? knownMedia)
@@ -498,6 +555,8 @@ public sealed class EmulatorHost : IDisposable
 
     public void Reset()
     {
+        CancelCatalogDownload();
+        HidePlayProgress();
         lock (_sync) _machine.Reset();
         Status = "Reset";
     }
@@ -784,6 +843,7 @@ public sealed class EmulatorHost : IDisposable
 
     public void Dispose()
     {
+        CancelCatalogDownload();
         _cts?.Cancel();
         try { _loop?.Wait(500); } catch { /* ignore */ }
         _waveOut?.Stop();

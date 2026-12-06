@@ -2,6 +2,7 @@ using MultiEmulator.Spectrum.Services;
 
 namespace MultiEmulator.Spectrum.Tests;
 
+[Collection("AppPathsSerial")]
 public class ArchiveOrgTosecTapTests
 {
     [Theory]
@@ -174,9 +175,7 @@ public class ArchiveOrgTosecTapTests
     [Fact]
     public async Task DownloadAsync_UsesOnlyTosec_WhenSourceIsTosec()
     {
-        AppPaths.EnsureCreated();
-        string cached = Path.Combine(AppPaths.Downloads, "archiveorg-tosec-source-test.zip");
-        if (File.Exists(cached)) File.Delete(cached);
+        using var scope = new AppPathsTestScope();
 
         ArchiveOrgTosecTap.SetIndexForTests(
         [
@@ -200,6 +199,7 @@ public class ArchiveOrgTosecTapTests
 
             string path = await cat.DownloadAsync(entry, RomDownloadSource.ArchiveOrgTosec);
             Assert.True(File.Exists(path));
+            Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
             Assert.True(new FileInfo(path).Length > 1000);
             Assert.Contains("archive.org/download/", entry.Url, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("%5BTAP%5D", entry.Url, StringComparison.OrdinalIgnoreCase);
@@ -232,13 +232,8 @@ public class ArchiveOrgTosecTapTests
     [Fact]
     public async Task DownloadAsync_Auto_DefersSoftLibraryZ80_For1942TosecTap()
     {
-        AppPaths.EnsureCreated();
+        using var scope = new AppPathsTestScope();
         string id = "sc-9297-1942-defer-test";
-        foreach (string ext in new[] { ".tap.zip", ".tzx.zip", ".z80", ".z80.zip", ".zip" })
-        {
-            string stale = Path.Combine(AppPaths.Downloads, id + ext);
-            if (File.Exists(stale)) File.Delete(stale);
-        }
 
         // Índice TOSEC local (sin tocar Soft Library override: evita carrera con otros tests).
         ArchiveOrgTosecTap.SetIndexForTests(
@@ -261,6 +256,7 @@ public class ArchiveOrgTosecTapTests
 
             string path = await cat.DownloadAsync(entry, RomDownloadSource.SpectrumComputing, RomMediaFormat.Auto);
             Assert.True(File.Exists(path));
+            Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
             Assert.Contains("%5BTAP%5D", entry.Url ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.Contains("1942", entry.Url ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("Elite_Systems.z80", entry.Url ?? "", StringComparison.OrdinalIgnoreCase);
@@ -274,13 +270,8 @@ public class ArchiveOrgTosecTapTests
     [Fact]
     public async Task DownloadAsync_PreferredSc_CascadesToArchiveWhenScBlocked()
     {
-        AppPaths.EnsureCreated();
+        using var scope = new AppPathsTestScope();
         string id = "sc-cascade-fallback-test";
-        foreach (string ext in new[] { ".tap.zip", ".tzx.zip", ".z80", ".zip" })
-        {
-            string stale = Path.Combine(AppPaths.Downloads, id + ext);
-            if (File.Exists(stale)) File.Delete(stale);
-        }
 
         ArchiveOrgTosecTap.SetIndexForTests(["Games/[TAP]/Arkanoid (1987)(Imagine).zip"]);
         ArchiveOrgSoftwareLibrary.SetCandidateUrlsForTests(
@@ -303,6 +294,7 @@ public class ArchiveOrgTosecTapTests
 
             string path = await cat.DownloadAsync(entry, RomDownloadSource.SpectrumComputing);
             Assert.True(File.Exists(path));
+            Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
             Assert.Contains("archive.org", entry.Url, StringComparison.OrdinalIgnoreCase);
         }
         finally

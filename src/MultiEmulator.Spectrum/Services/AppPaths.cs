@@ -32,9 +32,19 @@ public static class AppPaths
     /// </summary>
     public static string Roms => ResolveRomsDirectory();
 
+    /// <summary>
+    /// Caché efímera LocalAppData (carátulas auxiliares / legado). Las cintas de juego
+    /// del catálogo van a <see cref="Juegos"/> y no se borran con <see cref="ClearLocalCache"/>.
+    /// </summary>
     public static string Downloads => Path.Combine(Root, "downloads");
     public static string States => Path.Combine(Root, "states");
     public static string Media => Path.Combine(Root, "media");
+
+    /// <summary>
+    /// Biblioteca local de juegos (TAP/TZX/…): carpeta <c>JUEGOS</c> del proyecto o
+    /// junto al exe. Se crea si no existe. Sobrevive a <see cref="ClearLocalCache"/>.
+    /// </summary>
+    public static string Juegos => GetOrCreateJuegosDirectory();
 
     /// <summary>Solo para tests: apunta Root a un directorio temporal. Pasar null para restaurar.</summary>
     public static void SetRootForTests(string? root)
@@ -55,6 +65,7 @@ public static class AppPaths
         Directory.CreateDirectory(Downloads);
         Directory.CreateDirectory(States);
         Directory.CreateDirectory(Media);
+        _ = GetOrCreateJuegosDirectory();
 
         string roms = ResolveRomsDirectory();
         Directory.CreateDirectory(roms);
@@ -62,49 +73,108 @@ public static class AppPaths
     }
 
     /// <summary>
-    /// Borra la caché local efímera de la plataforma activa (descargas y media).
+    /// Borra la caché local efímera de la plataforma activa (descargas LocalAppData y media).
     /// Conserva <c>states/</c>, <c>catalog-cache.json</c>,
     /// índices <c>archiveorg-*-index.json</c> y ajustes de usuario
     /// (favoritos, fuente ROM, mapeo de mando, <c>recent-items.json</c>).
-    /// No toca ROMs de sistema del proyecto (<c>roms/{platform-id}/</c>) ni metadatos durables
-    /// (<c>assets/catalog/{platform}/games-metadata.json</c>).
+    /// No toca <see cref="Juegos"/> (cintas descargadas), ROMs de sistema ni metadatos durables.
     /// </summary>
     public static void ClearLocalCache()
     {
         ClearDirectoryContents(Downloads);
         ClearDirectoryContents(Media);
 
-        // Recrear carpetas vacías de caché; states/, índices LocalAppData,
+        // Recrear carpetas vacías de caché; Juegos/, states/, índices LocalAppData,
         // roms del proyecto y metadatos del proyecto se conservan.
         EnsureCreated();
     }
 
     /// <summary>
-    /// Carpeta <c>JUEGOS</c> del proyecto o junto al exe publicado.
-    /// Busca en BaseDirectory / cwd y sube el árbol hasta encontrar <c>JUEGOS/</c>
-    /// (o la raíz del repo con esa carpeta).
+    /// Carpeta <c>JUEGOS</c>/<c>Juegos</c> existente del proyecto o junto al exe publicado.
+    /// Null si aún no hay ninguna (usar <see cref="GetOrCreateJuegosDirectory"/> para crear).
     /// </summary>
     public static string? TryFindJuegosDirectory()
     {
+        if (!string.IsNullOrWhiteSpace(_rootOverride))
+        {
+            foreach (string name in new[] { "JUEGOS", "Juegos" })
+            {
+                string underTest = Path.Combine(_rootOverride, name);
+                if (Directory.Exists(underTest))
+                    return Path.GetFullPath(underTest);
+            }
+            return null;
+        }
+
         foreach (string start in EnumerateSearchRoots())
         {
-            string beside = Path.Combine(start, "JUEGOS");
-            if (Directory.Exists(beside))
-                return Path.GetFullPath(beside);
+            foreach (string name in new[] { "JUEGOS", "Juegos" })
+            {
+                string beside = Path.Combine(start, name);
+                if (Directory.Exists(beside))
+                    return Path.GetFullPath(beside);
+            }
 
             string? dir = start;
             for (int i = 0; i < 10 && !string.IsNullOrEmpty(dir); i++)
             {
-                string candidate = Path.Combine(dir, "JUEGOS");
-                if (Directory.Exists(candidate))
-                    return Path.GetFullPath(candidate);
+                foreach (string name in new[] { "JUEGOS", "Juegos" })
+                {
+                    string candidate = Path.Combine(dir, name);
+                    if (Directory.Exists(candidate))
+                        return Path.GetFullPath(candidate);
+                }
 
-                // Raíz de repo típica aunque JUEGOS aún no exista: no inventar path vacío.
+                string? projectRoot = WalkForProjectRoot(dir);
+                if (projectRoot != null)
+                {
+                    foreach (string name in new[] { "JUEGOS", "Juegos" })
+                    {
+                        string underProject = Path.Combine(projectRoot, name);
+                        if (Directory.Exists(underProject))
+                            return Path.GetFullPath(underProject);
+                    }
+                }
+
                 dir = Directory.GetParent(dir)?.FullName;
             }
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Devuelve la carpeta de biblioteca de juegos, creándola si hace falta
+    /// (prioridad: existente → raíz del repo → junto al exe → Root de tests).
+    /// </summary>
+    public static string GetOrCreateJuegosDirectory()
+    {
+        string? existing = TryFindJuegosDirectory();
+        if (existing != null)
+            return existing;
+
+        string target;
+        if (!string.IsNullOrWhiteSpace(_rootOverride))
+        {
+            target = Path.Combine(_rootOverride, "Juegos");
+        }
+        else
+        {
+            string? projectRoot = null;
+            foreach (string start in EnumerateSearchRoots())
+            {
+                projectRoot = WalkForProjectRoot(start);
+                if (projectRoot != null)
+                    break;
+            }
+
+            target = projectRoot != null
+                ? Path.Combine(projectRoot, "JUEGOS")
+                : Path.Combine(AppContext.BaseDirectory, "JUEGOS");
+        }
+
+        Directory.CreateDirectory(target);
+        return Path.GetFullPath(target);
     }
 
     /// <summary>

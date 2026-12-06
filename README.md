@@ -11,7 +11,7 @@ Emulador de ZX Spectrum **48K / 128K** para Windows (.NET 8 + Avalonia), orienta
 - Snapshots `.z80` / `.sna`, guardado de estado, POKEs / `.pok`
 - Mando Xbox (XInput) → Kempston / Sinclair
 - Abrir medios (menú o drag & drop), incluidos ZIP / RAR / 7z
-- Catálogo online + caché; prioridad opcional a carpeta local `JUEGOS/` (no versionada)
+- Catálogo online: descarga a `JUEGOS/` (no versionada), reutiliza si ya existe y ejecuta sin volver a bajar
 - ROMs de sistema en `roms/zx-spectrum/` (aviso Amstrad incluido)
 
 ## Requisitos
@@ -79,7 +79,7 @@ assets/catalog/zx-spectrum/     # índice, metadata, load-solutions.json
 assets/legal/
 docs/                           # arquitectura y timing
 EMULADORES/                     # solo local (gitignore): Fuse, ZEsarUX, SpecEmu, RVM, Spectaculator
-JUEGOS/                         # solo local (gitignore): TAPs de prueba
+JUEGOS/                         # solo local (gitignore): biblioteca de juegos descargados
 ```
 
 ## .gitignore relevante

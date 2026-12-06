@@ -2,6 +2,7 @@ using MultiEmulator.Spectrum.Services;
 
 namespace MultiEmulator.Spectrum.Tests;
 
+[Collection("AppPathsSerial")]
 public class ArchiveOrgSoftwareLibraryTests
 {
     [Fact]
@@ -149,12 +150,7 @@ public class ArchiveOrgSoftwareLibraryTests
     [Fact]
     public async Task DownloadAsync_UsesOnlySoftwareLibrary_WhenSourceSelected()
     {
-        AppPaths.EnsureCreated();
-        foreach (string ext in new[] { ".zip", ".z80", ".tzx.zip", ".tap.zip", ".z80.zip", ".sna" })
-        {
-            string stale = Path.Combine(AppPaths.Downloads, "ia-lib-source-test" + ext);
-            if (File.Exists(stale)) File.Delete(stale);
-        }
+        using var scope = new AppPathsTestScope();
 
         // Fuerza Software Library con URL real; TOSEC no debe usarse.
         string forced = ArchiveOrgSoftwareLibrary.BuildDownloadUrl(
@@ -175,6 +171,7 @@ public class ArchiveOrgSoftwareLibraryTests
             string path = await cat.DownloadAsync(
                 entry, RomDownloadSource.ArchiveOrgSoftwareLibrary);
             Assert.True(File.Exists(path));
+            Assert.StartsWith(scope.JuegosDir, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
             Assert.True(new FileInfo(path).Length > 1000);
             Assert.EndsWith(".z80", path, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("zx_Green_Beret_1986_Imagine_Software", entry.Url, StringComparison.OrdinalIgnoreCase);

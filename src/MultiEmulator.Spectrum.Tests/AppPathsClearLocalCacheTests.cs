@@ -23,6 +23,8 @@ public class AppPathsClearLocalCacheTests
             string media = Path.Combine(AppPaths.Media, "cover.png");
             string rom = Path.Combine(AppPaths.Roms, "48.rom");
             string state = Path.Combine(AppPaths.States, "slot0.sna");
+            string juegosDir = AppPaths.GetOrCreateJuegosDirectory();
+            string game = Path.Combine(juegosDir, "Arkanoid.tap.zip");
 
             File.WriteAllText(catalog, "{}");
             File.WriteAllText(tosecTapIndex, "[]");
@@ -33,6 +35,7 @@ public class AppPathsClearLocalCacheTests
             File.WriteAllText(media, "img");
             File.WriteAllText(rom, "rom");
             File.WriteAllText(state, "st");
+            File.WriteAllText(game, "tap");
 
             AppPaths.ClearLocalCache();
 
@@ -45,8 +48,10 @@ public class AppPathsClearLocalCacheTests
             Assert.True(File.Exists(recents));
             Assert.True(File.Exists(rom));
             Assert.True(File.Exists(state));
+            Assert.True(File.Exists(game), "Juegos no se borra con ClearLocalCache");
             Assert.True(Directory.Exists(AppPaths.Downloads));
             Assert.True(Directory.Exists(AppPaths.Media));
+            Assert.True(Directory.Exists(AppPaths.Juegos));
         }
         finally
         {
